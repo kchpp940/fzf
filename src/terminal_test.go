@@ -2,11 +2,9 @@ package fzf
 
 import (
 	"bytes"
-	"fmt"
 	"io"
 	"os"
 	"regexp"
-	"strconv"
 	"strings"
 	"testing"
 	"text/template"
@@ -699,139 +697,6 @@ func readFile(path string) ([]byte, error) {
 			}
 			return data, err
 		}
-	}
-}
-
-func TestComputePreviewCacheKey(t *testing.T) {
-	tests := []struct {
-		name        string
-		command     string
-		tempFiles   []string
-		fileContent string
-		revisionMaj int
-	}{
-		{
-			name:        "basic command without temp files",
-			command:     "cat 'file.txt'",
-			tempFiles:   nil,
-			fileContent: "",
-			revisionMaj: 0,
-		},
-		{
-			name:        "basic command with different revision",
-			command:     "cat 'file.txt'",
-			tempFiles:   nil,
-			fileContent: "",
-			revisionMaj: 1,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			key := computePreviewCacheKey(tt.command, tt.tempFiles, tt.revisionMaj)
-			expectedPrefix := strconv.Itoa(tt.revisionMaj) + ":"
-			if !strings.HasPrefix(key, expectedPrefix) {
-				t.Errorf("Expected key to start with '%s', got '%s'", expectedPrefix, key)
-			}
-			if !strings.Contains(key, tt.command) {
-				t.Errorf("Expected key to contain command '%s', got '%s'", tt.command, key)
-			}
-		})
-	}
-}
-
-func TestComputePreviewCacheKeyTempFile(t *testing.T) {
-	content := "hello world\nline2\n"
-	file1 := WriteTemporaryFile([]string{content}, "\n")
-	defer os.Remove(file1)
-
-	file2 := WriteTemporaryFile([]string{content}, "\n")
-	defer os.Remove(file2)
-
-	if file1 == file2 {
-		t.Fatal("Expected different temp file paths")
-	}
-
-	command1 := fmt.Sprintf("cat '%s'", file1)
-	command2 := fmt.Sprintf("cat '%s'", file2)
-
-	key1 := computePreviewCacheKey(command1, []string{file1}, 0)
-	key2 := computePreviewCacheKey(command2, []string{file2}, 0)
-
-	if key1 != key2 {
-		t.Errorf("Expected same cache key for same content in different temp files, but got different keys")
-		t.Logf("key1: %s", key1)
-		t.Logf("key2: %s", key2)
-	}
-
-	if !strings.Contains(key1, "HASH:") {
-		t.Errorf("Expected cache key to contain HASH: prefix, got '%s'", key1)
-	}
-}
-
-func TestComputePreviewCacheKeyDifferentRevision(t *testing.T) {
-	command := "cat 'file.txt'"
-
-	key1 := computePreviewCacheKey(command, nil, 0)
-	key2 := computePreviewCacheKey(command, nil, 1)
-
-	if key1 == key2 {
-		t.Errorf("Expected different cache keys for different revisions, but got same key: %s", key1)
-	}
-}
-
-func TestReplacePlaceholderDifferentQuery(t *testing.T) {
-	item := newItem("test")
-	items := [3][]*Item{{item}, {item}, nil}
-
-	result1 := replacePlaceholderTest("grep {q} {}", true, Delimiter{}, "\n", false, "query1", items)
-	result2 := replacePlaceholderTest("grep {q} {}", true, Delimiter{}, "\n", false, "query2", items)
-
-	if result1 == result2 {
-		t.Errorf("Expected different commands for different queries")
-		t.Logf("result1: %s", result1)
-		t.Logf("result2: %s", result2)
-	}
-
-	if !strings.Contains(result1, "query1") {
-		t.Errorf("Expected result1 to contain 'query1', got '%s'", result1)
-	}
-	if !strings.Contains(result2, "query2") {
-		t.Errorf("Expected result2 to contain 'query2', got '%s'", result2)
-	}
-}
-
-func TestReplacePlaceholderDifferentSelectedItems(t *testing.T) {
-	item1 := newItem("file1.txt")
-	item2 := newItem("file2.txt")
-	item3 := newItem("file3.txt")
-
-	items1 := [3][]*Item{
-		{item1},
-		{item1, item2},
-		nil,
-	}
-
-	items2 := [3][]*Item{
-		{item1},
-		{item1, item2, item3},
-		nil,
-	}
-
-	result1 := replacePlaceholderTest("cat {+}", true, Delimiter{}, "\n", false, "", items1)
-	result2 := replacePlaceholderTest("cat {+}", true, Delimiter{}, "\n", false, "", items2)
-
-	if result1 == result2 {
-		t.Errorf("Expected different commands for different selected items")
-		t.Logf("result1: %s", result1)
-		t.Logf("result2: %s", result2)
-	}
-
-	if !strings.Contains(result1, "file2.txt") {
-		t.Errorf("Expected result1 to contain 'file2.txt', got '%s'", result1)
-	}
-	if !strings.Contains(result2, "file3.txt") {
-		t.Errorf("Expected result2 to contain 'file3.txt', got '%s'", result2)
 	}
 }
 

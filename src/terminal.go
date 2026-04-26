@@ -3,8 +3,6 @@ package fzf
 import (
 	"bufio"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -422,7 +420,6 @@ type Terminal struct {
 	previewer            previewer
 	previewed            previewed
 	previewBox           *util.EventBox
-	previewCache         *previewCache
 	eventBox             *util.EventBox
 	mutex                sync.Mutex
 	uiMutex              sync.Mutex
@@ -959,14 +956,12 @@ func NewTerminal(opts *Options, eventBox *util.EventBox, executor *util.Executor
 		delay = initialDelay
 	}
 	var previewBox *util.EventBox
-	var previewCache *previewCache
 	// We need to start the previewer even when --preview option is not specified
 	// * if HTTP server is enabled
 	// * if 'preview' or 'change-preview' action is bound to a key
 	// * if 'transform' action is bound to a key
 	if len(opts.Preview.command) > 0 || mayTriggerPreview(opts) {
 		previewBox = util.NewEventBox()
-		previewCache = newPreviewCache()
 	}
 	var renderer tui.Renderer
 	fullscreen := !opts.Height.auto && (opts.Height.size == 0 || opts.Height.percent && opts.Height.size == 100)
@@ -1140,7 +1135,6 @@ func NewTerminal(opts *Options, eventBox *util.EventBox, executor *util.Executor
 		previewer:          previewer{0, []string{}, 0, false, true, disabledState, "", []bool{}, [2]int{0, 0}},
 		previewed:          previewed{0, 0, 0, false, false, false, false},
 		previewBox:         previewBox,
-		previewCache:       previewCache,
 		eventBox:           eventBox,
 		mutex:              sync.Mutex{},
 		uiMutex:            sync.Mutex{},
@@ -5310,25 +5304,6 @@ func replacePlaceholder(params replacePlaceholderParams) (string, []string) {
 	return replaced, tempFiles
 }
 
-func computePreviewCacheKey(command string, tempFiles []string, revisionMajor int) string {
-	if len(tempFiles) == 0 {
-		return fmt.Sprintf("%d:%s", revisionMajor, command)
-	}
-
-	key := command
-	for _, tempFile := range tempFiles {
-		content, err := os.ReadFile(tempFile)
-		if err != nil {
-			continue
-		}
-		hash := sha256.Sum256(content)
-		hashStr := hex.EncodeToString(hash[:])
-		key = strings.ReplaceAll(key, tempFile, "HASH:"+hashStr)
-	}
-
-	return fmt.Sprintf("%d:%s", revisionMajor, key)
-}
-
 func (t *Terminal) fullRedraw() {
 	t.tui.Clear()
 	t.tui.Refresh()
@@ -5971,20 +5946,6 @@ func (t *Terminal) Loop() error {
 				// We don't display preview window if no match
 				if items[0] != nil {
 					command, tempFiles := t.replacePlaceholder(commandTemplate, false, query, items)
-
-					// Check cache if enabled
-					cacheEnabled := t.activePreviewOpts.cache && t.previewCache != nil
-					var cacheKey string
-					if cacheEnabled {
-						cacheKey = computePreviewCacheKey(command, tempFiles, t.revision.major)
-						if cachedLines, ok := t.previewCache.Lookup(cacheKey); ok {
-							t.reqBox.Set(reqPreviewDisplay, previewResult{version, cachedLines, initialOffset, ""})
-							removeFiles(tempFiles)
-							continue
-						}
-					}
-
-					var finalLines []string
 					cmd := t.executor.ExecCommand(command, true)
 					cmd.Env = env
 
@@ -6046,7 +6007,6 @@ func (t *Terminal) Loop() error {
 									if err != nil {
 										t.reqBox.Set(reqPreviewDisplay, previewResult{version, lines, offset, ""})
 										rendered.Set(true)
-										finalLines = lines
 										break Loop
 									}
 								}
@@ -6093,17 +6053,12 @@ func (t *Terminal) Loop() error {
 							reapChan <- true
 						}(version)
 
-						<-eofChan             // Goroutine 1 finished
-						waitErr := cmd.Wait() // NOTE: We should not call Wait before EOF
-						finishChan <- true    // Tell Goroutine 3 to stop
-						<-reapChan            // Goroutine 2 and 3 finished
+						<-eofChan          // Goroutine 1 finished
+						cmd.Wait()         // NOTE: We should not call Wait before EOF
+						finishChan <- true // Tell Goroutine 3 to stop
+						<-reapChan         // Goroutine 2 and 3 finished
 						<-reapChan
 						removeFiles(tempFiles)
-
-						// Cache the result if cache is enabled and command succeeded
-						if cacheEnabled && waitErr == nil && finalLines != nil {
-							t.previewCache.Add(cacheKey, finalLines)
-						}
 					} else {
 						// Failed to start the command. Report the error immediately.
 						t.reqBox.Set(reqPreviewDisplay, previewResult{version, []string{err.Error()}, 0, ""})
@@ -7776,11 +7731,6 @@ func (t *Terminal) Loop() error {
 			case actReload, actReloadSync:
 				t.failed = nil
 
-				// Clear preview cache on reload since items may have changed
-				if t.previewCache != nil {
-					t.previewCache.Clear()
-				}
-
 				valid, list := t.buildPlusList(a.a, false)
 				if !valid {
 					// We run the command even when there's no match
@@ -7858,9 +7808,6 @@ func (t *Terminal) Loop() error {
 			case actChangePreview:
 				if t.previewOpts.command != a.a {
 					t.previewOpts.command = a.a
-					if t.previewCache != nil {
-						t.previewCache.Clear()
-					}
 					updatePreviewWindow(false)
 					refreshPreview(t.previewOpts.command)
 				}
