@@ -768,3 +768,105 @@ func TestWordWrapAnsiLine(t *testing.T) {
 		t.Errorf("Tab wrap: %q", result)
 	}
 }
+
+func shouldUpdatePreview(currentRevision revision, currentVersion int64, resultRevision revision, resultVersion int64) bool {
+	if !currentRevision.compatible(resultRevision) {
+		return false
+	}
+	if resultVersion <= currentVersion {
+		return false
+	}
+	return true
+}
+
+func TestPreviewVersionAndRevisionCheck(t *testing.T) {
+	// 场景 1: reload generation 变化（不同 major 版本）
+	// 测试旧 preview 在 reload 后返回的情况
+	revisionR1 := revision{major: 1, minor: 0}
+	revisionR2 := revision{major: 2, minor: 0}
+
+	// 当前状态：reload 完成，revision 已更新为 R2，version 为 2
+	currentRevision := revisionR2
+	currentVersion := int64(2)
+
+	// 旧 preview 返回：revision R1，version 1
+	// 预期：应该被忽略
+	if shouldUpdatePreview(currentRevision, currentVersion, revisionR1, 1) {
+		t.Errorf("场景 1 失败：旧 preview (R1, v1) 在 reload (R2) 后不应更新")
+	}
+
+	// 新 preview 返回：revision R2，version 2
+	// 预期：应该更新（version 相同，但实际应该是 >，这是边界情况）
+	// 注意：实际代码中 version 是严格递增的，新 preview 应该是 version > currentVersion
+	if shouldUpdatePreview(currentRevision, currentVersion, revisionR2, 2) {
+		t.Errorf("场景 1 边界：version 相同不应更新")
+	}
+
+	// 新 preview 返回：revision R2，version 3
+	// 预期：应该更新
+	if !shouldUpdatePreview(currentRevision, currentVersion, revisionR2, 3) {
+		t.Errorf("场景 1 失败：新 preview (R2, v3) 应该更新")
+	}
+
+	// 场景 2: 同一 generation 下 selection 变化（version 递增）
+	// 测试快速切换选中项时，旧 preview 后返回的情况
+	revisionR1V1 := revisionR1
+	currentVersion = int64(3)
+
+	// 选中项 A，触发 preview version 1
+	// 选中项 B，触发 preview version 2
+	// 选中项 C，触发 preview version 3
+	// 当前显示的是选中项 C 的 preview
+
+	// 旧 preview (A 的) 返回：version 1
+	// 预期：应该被忽略
+	if shouldUpdatePreview(revisionR1V1, currentVersion, revisionR1V1, 1) {
+		t.Errorf("场景 2 失败：旧 preview (v1) 在新 preview (v3) 后不应更新")
+	}
+
+	// 旧 preview (B 的) 返回：version 2
+	// 预期：应该被忽略
+	if shouldUpdatePreview(revisionR1V1, currentVersion, revisionR1V1, 2) {
+		t.Errorf("场景 2 失败：旧 preview (v2) 在新 preview (v3) 后不应更新")
+	}
+
+	// 新 preview (C 的) 返回：version 4
+	// 预期：应该更新
+	if !shouldUpdatePreview(revisionR1V1, currentVersion, revisionR1V1, 4) {
+		t.Errorf("场景 2 失败：新 preview (v4) 应该更新")
+	}
+
+	// 场景 3: 混合场景 - reload + selection 变化
+	// R1: 选中项 A -> preview v1
+	// R1: 选中项 B -> preview v2
+	// reload -> R2
+	// R2: 选中项 X -> preview v3
+	// R2: 选中项 Y -> preview v4
+
+	currentRevision = revisionR2
+	currentVersion = int64(4)
+
+	// 非常旧的 preview (A 的) 返回：R1, v1
+	// 预期：应该被忽略（revision 不兼容）
+	if shouldUpdatePreview(currentRevision, currentVersion, revisionR1, 1) {
+		t.Errorf("场景 3 失败：R1, v1 不应在 R2, v4 时更新")
+	}
+
+	// 较旧的 preview (B 的) 返回：R1, v2
+	// 预期：应该被忽略（revision 不兼容）
+	if shouldUpdatePreview(currentRevision, currentVersion, revisionR1, 2) {
+		t.Errorf("场景 3 失败：R1, v2 不应在 R2, v4 时更新")
+	}
+
+	// 旧 preview (X 的) 返回：R2, v3
+	// 预期：应该被忽略（version 旧）
+	if shouldUpdatePreview(currentRevision, currentVersion, revisionR2, 3) {
+		t.Errorf("场景 3 失败：R2, v3 不应在 R2, v4 时更新")
+	}
+
+	// 新 preview (Y 的) 返回：R2, v5
+	// 预期：应该更新
+	if !shouldUpdatePreview(currentRevision, currentVersion, revisionR2, 5) {
+		t.Errorf("场景 3 失败：R2, v5 应该在 R2, v4 时更新")
+	}
+}

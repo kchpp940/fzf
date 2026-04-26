@@ -807,13 +807,15 @@ type previewRequest struct {
 	list         [3][]*Item // current, select, and all matched items
 	env          []string
 	query        string
+	revision     revision
 }
 
 type previewResult struct {
-	version int64
-	lines   []string
-	offset  int
-	spinner string
+	version  int64
+	lines    []string
+	offset   int
+	spinner  string
+	revision revision
 }
 
 func toActions(types ...actionType) []*action {
@@ -5918,6 +5920,7 @@ func (t *Terminal) Loop() error {
 				var env []string
 				var query string
 				initialOffset := 0
+				var rev revision
 				t.previewBox.Wait(func(events *util.Events) {
 					for req, value := range *events {
 						switch req {
@@ -5931,6 +5934,7 @@ func (t *Terminal) Loop() error {
 							items = request.list
 							env = request.env
 							query = request.query
+							rev = request.revision
 							requested = true
 						}
 					}
@@ -5972,7 +5976,7 @@ func (t *Terminal) Loop() error {
 
 						// Goroutine 2 periodically requests rendering
 						rendered := util.NewAtomicBool(false)
-						go func(version int64) {
+						go func(version int64, rev revision) {
 							lines := []string{}
 							spinner := makeSpinner(t.unicode)
 							spinnerIndex := -1 // Delay initial rendering by an extra tick
@@ -5985,7 +5989,7 @@ func (t *Terminal) Loop() error {
 									if len(lines) > 0 && len(lines) >= initialOffset {
 										if spinnerIndex >= 0 {
 											spin := spinner[spinnerIndex%len(spinner)]
-											t.reqBox.Set(reqPreviewDisplay, previewResult{version, lines, offset, spin})
+											t.reqBox.Set(reqPreviewDisplay, previewResult{version, lines, offset, spin, rev})
 											rendered.Set(true)
 											offset = -1
 										}
@@ -6005,7 +6009,7 @@ func (t *Terminal) Loop() error {
 										lines = append(lines, line)
 									}
 									if err != nil {
-										t.reqBox.Set(reqPreviewDisplay, previewResult{version, lines, offset, ""})
+										t.reqBox.Set(reqPreviewDisplay, previewResult{version, lines, offset, "", rev})
 										rendered.Set(true)
 										break Loop
 									}
@@ -6013,7 +6017,7 @@ func (t *Terminal) Loop() error {
 							}
 							ticker.Stop()
 							reapChan <- true
-						}(version)
+						}(version, rev)
 
 						// Goroutine 3 is responsible for cancelling running preview command
 						go func(version int64) {
@@ -6061,10 +6065,10 @@ func (t *Terminal) Loop() error {
 						removeFiles(tempFiles)
 					} else {
 						// Failed to start the command. Report the error immediately.
-						t.reqBox.Set(reqPreviewDisplay, previewResult{version, []string{err.Error()}, 0, ""})
+						t.reqBox.Set(reqPreviewDisplay, previewResult{version, []string{err.Error()}, 0, "", rev})
 					}
 				} else {
-					t.reqBox.Set(reqPreviewDisplay, previewResult{version, nil, 0, ""})
+					t.reqBox.Set(reqPreviewDisplay, previewResult{version, nil, 0, "", rev})
 				}
 			}
 		}()
@@ -6074,7 +6078,7 @@ func (t *Terminal) Loop() error {
 		if len(command) > 0 && t.canPreview() {
 			_, list := t.buildPlusList(command, false)
 			t.cancelPreview()
-			t.previewBox.Set(reqPreviewEnqueue, previewRequest{command, t.evaluateScrollOffset(), list, t.environForPreview(), string(t.input)})
+			t.previewBox.Set(reqPreviewEnqueue, previewRequest{command, t.evaluateScrollOffset(), list, t.environForPreview(), string(t.input), t.revision})
 		}
 	}
 
@@ -6238,12 +6242,16 @@ func (t *Terminal) Loop() error {
 						return
 					case reqPreviewDisplay:
 						result := value.(previewResult)
-						if t.previewer.version != result.version {
-							t.previewer.version = result.version
-							t.previewer.following.Force(t.activePreviewOpts.follow)
-							if t.previewer.following.Enabled() {
-								t.previewer.offset = 0
-							}
+						if !t.revision.compatible(result.revision) {
+							break
+						}
+						if result.version <= t.previewer.version {
+							break
+						}
+						t.previewer.version = result.version
+						t.previewer.following.Force(t.activePreviewOpts.follow)
+						if t.previewer.following.Enabled() {
+							t.previewer.offset = 0
 						}
 						t.previewer.lines = result.lines
 						t.previewer.spinner = result.spinner
@@ -6619,7 +6627,7 @@ func (t *Terminal) Loop() error {
 						if valid {
 							t.cancelPreview()
 							t.previewBox.Set(reqPreviewEnqueue,
-								previewRequest{t.previewOpts.command, t.evaluateScrollOffset(), list, t.environForPreview(), string(t.input)})
+								previewRequest{t.previewOpts.command, t.evaluateScrollOffset(), list, t.environForPreview(), string(t.input), t.revision})
 						}
 					} else {
 						// Discard the preview content so that it won't accidentally appear
