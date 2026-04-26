@@ -38,148 +38,6 @@ func (r revision) compatible(other revision) bool {
 	return r.major == other.major
 }
 
-// ReaderAction 表示如何处理 reader
-type ReaderAction int
-
-const (
-	// ReaderActionNone 表示不操作 reader
-	ReaderActionNone ReaderAction = iota
-	// ReaderActionTerminateAndQueue 表示终止 reader 并排队等待重启（reload 场景，reading=true 时）
-	ReaderActionTerminateAndQueue
-	// ReaderActionRestart 表示立即重启 reader（reload 场景，reading=false 时）
-	ReaderActionRestart
-)
-
-// RevisionAction 表示如何处理 revision
-type RevisionAction int
-
-const (
-	// RevisionActionNone 表示不操作 revision
-	RevisionActionNone RevisionAction = iota
-	// RevisionActionBumpMinorIfSnapshotChanged 表示如果 snapshot 变化则 bumpMinor
-	RevisionActionBumpMinorIfSnapshotChanged
-	// RevisionActionBumpMinorIfOptionsChanged 表示如果选项变化则 bumpMinor
-	RevisionActionBumpMinorIfOptionsChanged
-	// RevisionActionBumpMajorOnRestart 表示在 restart 时 bumpMajor（在 restart 函数内部执行）
-	RevisionActionBumpMajorOnRestart
-)
-
-// ShouldSearchCondition 表示如何判断是否应该搜索
-type ShouldSearchCondition int
-
-const (
-	// ShouldSearchIfNotUseSnapshotOrReadFin 表示如果 !useSnapshot || evt == EvtReadFin 才搜索（Reader 输入场景）
-	ShouldSearchIfNotUseSnapshotOrReadFin ShouldSearchCondition = iota
-	// ShouldSearchIfChanged 表示如果有变化才搜索（用户 Query 和 reload 场景）
-	ShouldSearchIfChanged
-)
-
-// SnapshotRevisionSource 表示使用哪个 snapshot revision
-type SnapshotRevisionSource int
-
-const (
-	// SnapshotRevisionSourceCurrentInputRevision 表示使用当前的 inputRevision（更新后）
-	SnapshotRevisionSourceCurrentInputRevision SnapshotRevisionSource = iota
-	// SnapshotRevisionSourcePreviousSnapshotRevision 表示使用之前的 snapshotRevision
-	SnapshotRevisionSourcePreviousSnapshotRevision
-)
-
-// SearchPlan 定义了一次搜索触发的完整决策策略
-// 三种触发场景的决策对照表：
-//
-// | 决策项                | Reader 输入 | 用户 Query | Reload 命令 |
-// |-----------------------|-------------|------------|-------------|
-// | Cancel 旧 scan        | ❌ false    | ✅ true    | ✅ true     |
-// | Final（标记读取结束） | !reading    | !reading   | !reading    |
-// | Sort                  | sort        | sort       | sort        |
-// | Terminate Reader      | ❌ 否       | ❌ 否      | ✅ 是(reading时) |
-// | Restart Command       | ⚠️ 仅当有nextCommand时 | ❌ 否 | ✅ 是(!reading时) |
-// | Bump Major            | ❌ 否       | ❌ 否      | ✅ 是(restart时) |
-// | Bump Minor (snapshot) | ✅ snapshot变化时 | ✅ snapshot变化时 | ✅ snapshot变化时 |
-// | Bump Minor (选项)     | ❌ 否       | ✅ 选项变化时 | ✅ 选项变化时 |
-// | 不兼容时清空 query    | ✅ 是       | ✅ 是       | ✅ 是       |
-// | 提前 break(!changed)  | ❌ 否       | ✅ 是       | ✅ 是       |
-// | 设置 delay=false      | ❌ 否       | ✅ 是       | ✅ 是       |
-type SearchPlan struct {
-	// 静态决策
-	Cancel bool
-	Final  bool
-	Sort   bool
-
-	// Reader 操作策略
-	ReaderAction ReaderAction
-
-	// Revision 操作策略
-	RevisionActions []RevisionAction
-
-	// 是否应该搜索的条件
-	ShouldSearchCondition ShouldSearchCondition
-
-	// Snapshot revision 来源策略
-	SnapshotRevisionSource SnapshotRevisionSource
-
-	// 是否应该设置 delay=false
-	ShouldSetDelayFalse bool
-
-	// 是否应该在 !changed 时提前 break
-	ShouldBreakIfNotChanged bool
-}
-
-func (p SearchPlan) String() string {
-	return fmt.Sprintf(
-		"SearchPlan{cancel=%v, final=%v, sort=%v, readerAction=%v, revisionActions=%v, shouldSearchCondition=%v, snapshotRevisionSource=%v, shouldSetDelayFalse=%v, shouldBreakIfNotChanged=%v}",
-		p.Cancel, p.Final, p.Sort, p.ReaderAction, p.RevisionActions,
-		p.ShouldSearchCondition, p.SnapshotRevisionSource, p.ShouldSetDelayFalse,
-		p.ShouldBreakIfNotChanged)
-}
-
-func PlanReaderInput(reading bool, sort bool) SearchPlan {
-	return SearchPlan{
-		Cancel:                   false,
-		Final:                    !reading,
-		Sort:                     sort,
-		ReaderAction:             ReaderActionNone,
-		RevisionActions:          []RevisionAction{RevisionActionBumpMinorIfSnapshotChanged},
-		ShouldSearchCondition:    ShouldSearchIfNotUseSnapshotOrReadFin,
-		SnapshotRevisionSource:   SnapshotRevisionSourceCurrentInputRevision,
-		ShouldSetDelayFalse:      false,
-		ShouldBreakIfNotChanged:  false,
-	}
-}
-
-func PlanUserQuery(reading bool, sort bool) SearchPlan {
-	return SearchPlan{
-		Cancel:                   true,
-		Final:                    !reading,
-		Sort:                     sort,
-		ReaderAction:             ReaderActionNone,
-		RevisionActions:          []RevisionAction{RevisionActionBumpMinorIfSnapshotChanged, RevisionActionBumpMinorIfOptionsChanged},
-		ShouldSearchCondition:    ShouldSearchIfChanged,
-		SnapshotRevisionSource:   SnapshotRevisionSourceCurrentInputRevision,
-		ShouldSetDelayFalse:      true,
-		ShouldBreakIfNotChanged:  true,
-	}
-}
-
-func PlanReload(reading bool, sort bool) SearchPlan {
-	readerAction := ReaderActionRestart
-	if reading {
-		readerAction = ReaderActionTerminateAndQueue
-	}
-
-	return SearchPlan{
-		Cancel:                   true,
-		Final:                    !reading,
-		Sort:                     sort,
-		ReaderAction:             readerAction,
-		RevisionActions:          []RevisionAction{RevisionActionBumpMajorOnRestart, RevisionActionBumpMinorIfSnapshotChanged, RevisionActionBumpMinorIfOptionsChanged},
-		ShouldSearchCondition:    ShouldSearchIfChanged,
-		SnapshotRevisionSource:   SnapshotRevisionSourceCurrentInputRevision,
-		ShouldSetDelayFalse:      true,
-		ShouldBreakIfNotChanged:  true,
-	}
-}
-
 func buildItemTransformer(opts *Options) func(*Item) string {
 	if opts.AcceptNth != nil {
 		fn := opts.AcceptNth(opts.Delimiter)
@@ -615,8 +473,7 @@ func Run(opts *Options) (int, error) {
 						determine(!reading)
 					}
 					if !useSnapshot || evt == EvtReadFin {
-						plan := PlanReaderInput(reading, sort)
-						matcher.Reset(snapshot, input(), plan.Cancel, plan.Final, plan.Sort, snapshotRevision)
+						matcher.Reset(snapshot, input(), false, !reading, sort, snapshotRevision)
 					}
 
 				case EvtSearchNew:
@@ -688,23 +545,16 @@ func Run(opts *Options) (int, error) {
 							useSnapshot = val.sync
 						}
 					}
-					var plan SearchPlan
 					if command != nil {
-						plan = PlanReload(reading, sort)
-					} else {
-						plan = PlanUserQuery(reading, sort)
+						if reading {
+							reader.terminate()
+							nextCommand = command
+							nextEnviron = environ
+						} else {
+							restart(*command, environ)
+						}
 					}
-
-					switch plan.ReaderAction {
-					case ReaderActionTerminateAndQueue:
-						reader.terminate()
-						nextCommand = command
-						nextEnviron = environ
-					case ReaderActionRestart:
-						restart(*command, environ)
-					}
-
-					if plan.ShouldBreakIfNotChanged && !changed {
+					if !changed {
 						break
 					}
 					if !useSnapshot {
@@ -732,10 +582,8 @@ func Run(opts *Options) (int, error) {
 					} else if withNthChanged && headerLines > 0 {
 						terminal.UpdateHeader(GetItems(snapshot, int(headerLines)))
 					}
-					matcher.Reset(snapshot, input(), plan.Cancel, plan.Final, plan.Sort, snapshotRevision)
-					if plan.ShouldSetDelayFalse {
-						delay = false
-					}
+					matcher.Reset(snapshot, input(), true, !reading, sort, snapshotRevision)
+					delay = false
 
 				case EvtSearchProgress:
 					switch val := value.(type) {
