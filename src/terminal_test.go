@@ -2,9 +2,11 @@ package fzf
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"text/template"
@@ -700,6 +702,139 @@ func readFile(path string) ([]byte, error) {
 	}
 }
 
+func TestComputePreviewCacheKey(t *testing.T) {
+	tests := []struct {
+		name        string
+		command     string
+		tempFiles   []string
+		fileContent string
+		revisionMaj int
+	}{
+		{
+			name:        "basic command without temp files",
+			command:     "cat 'file.txt'",
+			tempFiles:   nil,
+			fileContent: "",
+			revisionMaj: 0,
+		},
+		{
+			name:        "basic command with different revision",
+			command:     "cat 'file.txt'",
+			tempFiles:   nil,
+			fileContent: "",
+			revisionMaj: 1,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			key := computePreviewCacheKey(tt.command, tt.tempFiles, tt.revisionMaj)
+			expectedPrefix := strconv.Itoa(tt.revisionMaj) + ":"
+			if !strings.HasPrefix(key, expectedPrefix) {
+				t.Errorf("Expected key to start with '%s', got '%s'", expectedPrefix, key)
+			}
+			if !strings.Contains(key, tt.command) {
+				t.Errorf("Expected key to contain command '%s', got '%s'", tt.command, key)
+			}
+		})
+	}
+}
+
+func TestComputePreviewCacheKeyTempFile(t *testing.T) {
+	content := "hello world\nline2\n"
+	file1 := WriteTemporaryFile([]string{content}, "\n")
+	defer os.Remove(file1)
+
+	file2 := WriteTemporaryFile([]string{content}, "\n")
+	defer os.Remove(file2)
+
+	if file1 == file2 {
+		t.Fatal("Expected different temp file paths")
+	}
+
+	command1 := fmt.Sprintf("cat '%s'", file1)
+	command2 := fmt.Sprintf("cat '%s'", file2)
+
+	key1 := computePreviewCacheKey(command1, []string{file1}, 0)
+	key2 := computePreviewCacheKey(command2, []string{file2}, 0)
+
+	if key1 != key2 {
+		t.Errorf("Expected same cache key for same content in different temp files, but got different keys")
+		t.Logf("key1: %s", key1)
+		t.Logf("key2: %s", key2)
+	}
+
+	if !strings.Contains(key1, "HASH:") {
+		t.Errorf("Expected cache key to contain HASH: prefix, got '%s'", key1)
+	}
+}
+
+func TestComputePreviewCacheKeyDifferentRevision(t *testing.T) {
+	command := "cat 'file.txt'"
+
+	key1 := computePreviewCacheKey(command, nil, 0)
+	key2 := computePreviewCacheKey(command, nil, 1)
+
+	if key1 == key2 {
+		t.Errorf("Expected different cache keys for different revisions, but got same key: %s", key1)
+	}
+}
+
+func TestReplacePlaceholderDifferentQuery(t *testing.T) {
+	item := newItem("test")
+	items := [3][]*Item{{item}, {item}, nil}
+
+	result1 := replacePlaceholderTest("grep {q} {}", true, Delimiter{}, "\n", false, "query1", items)
+	result2 := replacePlaceholderTest("grep {q} {}", true, Delimiter{}, "\n", false, "query2", items)
+
+	if result1 == result2 {
+		t.Errorf("Expected different commands for different queries")
+		t.Logf("result1: %s", result1)
+		t.Logf("result2: %s", result2)
+	}
+
+	if !strings.Contains(result1, "query1") {
+		t.Errorf("Expected result1 to contain 'query1', got '%s'", result1)
+	}
+	if !strings.Contains(result2, "query2") {
+		t.Errorf("Expected result2 to contain 'query2', got '%s'", result2)
+	}
+}
+
+func TestReplacePlaceholderDifferentSelectedItems(t *testing.T) {
+	item1 := newItem("file1.txt")
+	item2 := newItem("file2.txt")
+	item3 := newItem("file3.txt")
+
+	items1 := [3][]*Item{
+		{item1},
+		{item1, item2},
+		nil,
+	}
+
+	items2 := [3][]*Item{
+		{item1},
+		{item1, item2, item3},
+		nil,
+	}
+
+	result1 := replacePlaceholderTest("cat {+}", true, Delimiter{}, "\n", false, "", items1)
+	result2 := replacePlaceholderTest("cat {+}", true, Delimiter{}, "\n", false, "", items2)
+
+	if result1 == result2 {
+		t.Errorf("Expected different commands for different selected items")
+		t.Logf("result1: %s", result1)
+		t.Logf("result2: %s", result2)
+	}
+
+	if !strings.Contains(result1, "file2.txt") {
+		t.Errorf("Expected result1 to contain 'file2.txt', got '%s'", result1)
+	}
+	if !strings.Contains(result2, "file3.txt") {
+		t.Errorf("Expected result2 to contain 'file3.txt', got '%s'", result2)
+	}
+}
+
 func TestWordWrapAnsiLine(t *testing.T) {
 	term := &Terminal{}
 
@@ -766,107 +901,5 @@ func TestWordWrapAnsiLine(t *testing.T) {
 	result = term.wordWrapAnsiLine("hello\tworld", 12, 2)
 	if len(result) != 2 || result[0] != "hello" || result[1] != "world" {
 		t.Errorf("Tab wrap: %q", result)
-	}
-}
-
-func shouldUpdatePreview(currentRevision revision, currentVersion int64, resultRevision revision, resultVersion int64) bool {
-	if !currentRevision.compatible(resultRevision) {
-		return false
-	}
-	if resultVersion <= currentVersion {
-		return false
-	}
-	return true
-}
-
-func TestPreviewVersionAndRevisionCheck(t *testing.T) {
-	// 场景 1: reload generation 变化（不同 major 版本）
-	// 测试旧 preview 在 reload 后返回的情况
-	revisionR1 := revision{major: 1, minor: 0}
-	revisionR2 := revision{major: 2, minor: 0}
-
-	// 当前状态：reload 完成，revision 已更新为 R2，version 为 2
-	currentRevision := revisionR2
-	currentVersion := int64(2)
-
-	// 旧 preview 返回：revision R1，version 1
-	// 预期：应该被忽略
-	if shouldUpdatePreview(currentRevision, currentVersion, revisionR1, 1) {
-		t.Errorf("场景 1 失败：旧 preview (R1, v1) 在 reload (R2) 后不应更新")
-	}
-
-	// 新 preview 返回：revision R2，version 2
-	// 预期：应该更新（version 相同，但实际应该是 >，这是边界情况）
-	// 注意：实际代码中 version 是严格递增的，新 preview 应该是 version > currentVersion
-	if shouldUpdatePreview(currentRevision, currentVersion, revisionR2, 2) {
-		t.Errorf("场景 1 边界：version 相同不应更新")
-	}
-
-	// 新 preview 返回：revision R2，version 3
-	// 预期：应该更新
-	if !shouldUpdatePreview(currentRevision, currentVersion, revisionR2, 3) {
-		t.Errorf("场景 1 失败：新 preview (R2, v3) 应该更新")
-	}
-
-	// 场景 2: 同一 generation 下 selection 变化（version 递增）
-	// 测试快速切换选中项时，旧 preview 后返回的情况
-	revisionR1V1 := revisionR1
-	currentVersion = int64(3)
-
-	// 选中项 A，触发 preview version 1
-	// 选中项 B，触发 preview version 2
-	// 选中项 C，触发 preview version 3
-	// 当前显示的是选中项 C 的 preview
-
-	// 旧 preview (A 的) 返回：version 1
-	// 预期：应该被忽略
-	if shouldUpdatePreview(revisionR1V1, currentVersion, revisionR1V1, 1) {
-		t.Errorf("场景 2 失败：旧 preview (v1) 在新 preview (v3) 后不应更新")
-	}
-
-	// 旧 preview (B 的) 返回：version 2
-	// 预期：应该被忽略
-	if shouldUpdatePreview(revisionR1V1, currentVersion, revisionR1V1, 2) {
-		t.Errorf("场景 2 失败：旧 preview (v2) 在新 preview (v3) 后不应更新")
-	}
-
-	// 新 preview (C 的) 返回：version 4
-	// 预期：应该更新
-	if !shouldUpdatePreview(revisionR1V1, currentVersion, revisionR1V1, 4) {
-		t.Errorf("场景 2 失败：新 preview (v4) 应该更新")
-	}
-
-	// 场景 3: 混合场景 - reload + selection 变化
-	// R1: 选中项 A -> preview v1
-	// R1: 选中项 B -> preview v2
-	// reload -> R2
-	// R2: 选中项 X -> preview v3
-	// R2: 选中项 Y -> preview v4
-
-	currentRevision = revisionR2
-	currentVersion = int64(4)
-
-	// 非常旧的 preview (A 的) 返回：R1, v1
-	// 预期：应该被忽略（revision 不兼容）
-	if shouldUpdatePreview(currentRevision, currentVersion, revisionR1, 1) {
-		t.Errorf("场景 3 失败：R1, v1 不应在 R2, v4 时更新")
-	}
-
-	// 较旧的 preview (B 的) 返回：R1, v2
-	// 预期：应该被忽略（revision 不兼容）
-	if shouldUpdatePreview(currentRevision, currentVersion, revisionR1, 2) {
-		t.Errorf("场景 3 失败：R1, v2 不应在 R2, v4 时更新")
-	}
-
-	// 旧 preview (X 的) 返回：R2, v3
-	// 预期：应该被忽略（version 旧）
-	if shouldUpdatePreview(currentRevision, currentVersion, revisionR2, 3) {
-		t.Errorf("场景 3 失败：R2, v3 不应在 R2, v4 时更新")
-	}
-
-	// 新 preview (Y 的) 返回：R2, v5
-	// 预期：应该更新
-	if !shouldUpdatePreview(currentRevision, currentVersion, revisionR2, 5) {
-		t.Errorf("场景 3 失败：R2, v5 应该在 R2, v4 时更新")
 	}
 }

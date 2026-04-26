@@ -171,6 +171,8 @@ Usage: fzf [options]
     --preview-label-pos=N    Same as --border-label and --border-label-pos,
                              but for preview window
     --preview-wrap-sign=STR  Indicator for wrapped lines in the preview window
+    --preview-cache          Enable caching of preview command outputs
+    --no-preview-cache       Disable caching of preview command outputs (default)
 
   HEADER
     --header=STR             String to print as header
@@ -380,6 +382,7 @@ type previewOpts struct {
 	headerLines int
 	threshold   int
 	alternative *previewOpts
+	cache       bool
 }
 
 func (o *previewOpts) Visible() bool {
@@ -2367,6 +2370,10 @@ func parsePreviewWindowImpl(opts *previewOpts, input string) error {
 			opts.info = true
 		case "noinfo":
 			opts.info = false
+		case "cache":
+			opts.cache = true
+		case "nocache":
+			opts.cache = false
 		default:
 			if headerRegex.MatchString(token) {
 				if opts.headerLines, err = atoi(token[1:]); err != nil {
@@ -3155,6 +3162,10 @@ func parseOptions(index *int, opts *Options, allArgs []string) error {
 				return err
 			}
 			opts.PreviewWrapSign = &str
+		case "--preview-cache":
+			opts.Preview.cache = true
+		case "--no-preview-cache":
+			opts.Preview.cache = false
 		case "--height":
 			str, err := nextString("height required: [~][-]HEIGHT[%]")
 			if err != nil {

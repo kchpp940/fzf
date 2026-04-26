@@ -462,6 +462,36 @@ func TestPreviewOpts(t *testing.T) {
 	if !(opts.Preview.wrap == true && opts.Preview.wrapWord == false) {
 		t.Errorf("wrap-word,wrap: wrap=%v, wrapWord=%v", opts.Preview.wrap, opts.Preview.wrapWord)
 	}
+
+	// preview-cache tests - default is false
+	opts = optsFor()
+	if opts.Preview.cache != false {
+		t.Errorf("Expected preview.cache to be false by default, got %v", opts.Preview.cache)
+	}
+
+	// --preview-cache enables caching
+	opts = optsFor("--preview-cache")
+	if opts.Preview.cache != true {
+		t.Errorf("Expected preview.cache to be true with --preview-cache, got %v", opts.Preview.cache)
+	}
+
+	// --no-preview-cache disables caching
+	opts = optsFor("--preview-cache", "--no-preview-cache")
+	if opts.Preview.cache != false {
+		t.Errorf("Expected preview.cache to be false with --no-preview-cache, got %v", opts.Preview.cache)
+	}
+
+	// --preview-window=cache enables caching
+	opts = optsFor("--preview-window=cache")
+	if opts.Preview.cache != true {
+		t.Errorf("Expected preview.cache to be true with --preview-window=cache, got %v", opts.Preview.cache)
+	}
+
+	// --preview-window=nocache disables caching
+	opts = optsFor("--preview-window=cache", "--preview-window=nocache")
+	if opts.Preview.cache != false {
+		t.Errorf("Expected preview.cache to be false with --preview-window=nocache, got %v", opts.Preview.cache)
+	}
 }
 
 func TestPreviewWrapSign(t *testing.T) {
