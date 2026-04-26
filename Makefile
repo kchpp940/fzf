@@ -94,6 +94,11 @@ test: $(SOURCES)
 				github.com/junegunn/fzf/src/tui \
 				github.com/junegunn/fzf/src/util
 
+test-diagnostic: $(SOURCES)
+	SHELL=/bin/sh GOOS= $(GO) test -v -tags="fzf_debug $(TAGS)" \
+				github.com/junegunn/fzf/src \
+				-run=TestDiagnostic
+
 itest:
 	ruby test/runner.rb
 

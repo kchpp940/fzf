@@ -41,5 +41,8 @@ jobs:
     - name: Unit test
       run: make test
 
+    - name: Diagnostic test
+      run: make test-diagnostic
+
     - name: Integration test
       run: make install && ./install --all && LC_ALL=C tmux new-session -d && ruby test/test_go.rb --verbose

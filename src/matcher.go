@@ -135,6 +135,7 @@ func (m *Matcher) Loop() {
 
 		if result.merger == nil {
 			m.scanMutex.Lock()
+			diagRecordScanStarted(request.revision, request.final)
 			result = m.scan(request)
 			m.scanMutex.Unlock()
 		}
@@ -144,7 +145,14 @@ func (m *Matcher) Loop() {
 				m.mergerCache[patternString] = result
 			}
 			result.merger.final = request.final
+			mergerLen := 0
+			if result.merger != nil {
+				mergerLen = result.merger.Length()
+			}
+			diagRecordSearchFin(false, mergerLen, request.final, request.revision)
 			m.eventBox.Set(EvtSearchFin, result)
+		} else {
+			diagRecordSearchFin(true, 0, request.final, request.revision)
 		}
 	}
 }
@@ -222,11 +230,14 @@ func (m *Matcher) scan(request MatchRequest) MatchResult {
 		}
 
 		if m.cancelScan.Get() || m.reqBox.Peek(reqReset) {
+			diagRecordScanCancelled(request.revision)
 			return MatchResult{nil, nil, wait()}
 		}
 
 		if time.Since(startedAt) > progressMinDuration {
-			m.eventBox.Set(EvtSearchProgress, float32(count)/float32(numChunks))
+			progress := float32(count) / float32(numChunks)
+			diagRecordSearchProgress(progress)
+			m.eventBox.Set(EvtSearchProgress, progress)
 		}
 	}
 
@@ -249,6 +260,7 @@ func (m *Matcher) Reset(chunks []*Chunk, patternRunes []rune, cancel bool, final
 	} else {
 		event = reqRetry
 	}
+	diagRecordReqType(cancel, revision, final, sort)
 	m.reqBox.Set(event, MatchRequest{chunks, pattern, final, sort, revision})
 }
 

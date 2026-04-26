@@ -26,16 +26,22 @@ type revision struct {
 }
 
 func (r *revision) bumpMajor() {
+	oldRev := *r
 	r.major++
 	r.minor = 0
+	diagRecordRevisionBumpMajor(oldRev, *r)
 }
 
 func (r *revision) bumpMinor() {
+	oldRev := *r
 	r.minor++
+	diagRecordRevisionBumpMinor(oldRev, *r)
 }
 
 func (r revision) compatible(other revision) bool {
-	return r.major == other.major
+	result := r.major == other.major
+	diagRecordRevisionCheck(r, other, result)
+	return result
 }
 
 func buildItemTransformer(opts *Options) func(*Item) string {
@@ -82,7 +88,7 @@ func Run(opts *Options) (int, error) {
 	sortCriteria = opts.Criteria
 
 	// Event channel
-	eventBox := util.NewEventBox()
+	eventBox := diagAttachEventBox(util.NewEventBox())
 
 	// ANSI code processor
 	ansiProcessor := func(data []byte) (util.Chars, *[]ansiOffset) {
@@ -408,6 +414,7 @@ func Run(opts *Options) (int, error) {
 		itemIndex = 0
 		inputRevision.bumpMajor()
 		readyChan := make(chan bool)
+		diagRecordReaderRestart(command.command)
 		go reader.restart(command, environ, readyChan)
 		<-readyChan
 	}
@@ -446,7 +453,7 @@ func Run(opts *Options) (int, error) {
 						nextEnviron = nil
 						break
 					} else {
-						reading = reading && evt == EvtReadNew
+						reading = calcUpdateReading(reading, evt)
 					}
 					if useSnapshot && evt == EvtReadFin { // reload-sync
 						clearDenylist()
@@ -473,13 +480,16 @@ func Run(opts *Options) (int, error) {
 						determine(!reading)
 					}
 					if !useSnapshot || evt == EvtReadFin {
-						matcher.Reset(snapshot, input(), false, !reading, sort, snapshotRevision)
+						readParams := calcReadParams(reading, sort, snapshotRevision, string(input()))
+						diagRecordMatcherReset(readParams.query, readParams.cancel, readParams.final, readParams.sort, readParams.revision)
+						matcher.Reset(snapshot, input(), readParams.cancel, readParams.final, readParams.sort, readParams.revision)
 					}
 
 				case EvtSearchNew:
 					var command *commandSpec
 					var environ []string
 					var changed bool
+					var currentQuery string
 					headerLinesChanged := false
 					withNthChanged := false
 					switch val := value.(type) {
@@ -488,6 +498,8 @@ func Run(opts *Options) (int, error) {
 						command = val.command
 						environ = val.environ
 						changed = val.changed
+						currentQuery = string(input())
+						diagRecordSearchNew(currentQuery, sort, command != nil)
 						bump := false
 						if len(val.denylist) > 0 && val.revision.compatible(inputRevision) {
 							denyMutex.Lock()
@@ -582,7 +594,9 @@ func Run(opts *Options) (int, error) {
 					} else if withNthChanged && headerLines > 0 {
 						terminal.UpdateHeader(GetItems(snapshot, int(headerLines)))
 					}
-					matcher.Reset(snapshot, input(), true, !reading, sort, snapshotRevision)
+					searchParams := calcSearchParams(reading, sort, snapshotRevision, string(input()))
+					diagRecordMatcherReset(searchParams.query, searchParams.cancel, searchParams.final, searchParams.sort, searchParams.revision)
+					matcher.Reset(snapshot, input(), searchParams.cancel, searchParams.final, searchParams.sort, searchParams.revision)
 					delay = false
 
 				case EvtSearchProgress:

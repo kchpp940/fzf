@@ -54,6 +54,7 @@ func (r *Reader) startEventPoller() {
 		pollInterval := readerPollIntervalMin
 		for {
 			if atomic.CompareAndSwapInt32(ptr, int32(EvtReadNew), int32(EvtReady)) {
+				diagRecordReadNew(-1)
 				r.eventBox.Set(EvtReadNew, (*string)(nil))
 				pollInterval = readerPollIntervalMin
 			} else if atomic.LoadInt32(ptr) == int32(EvtReadFin) {
@@ -85,6 +86,7 @@ func (r *Reader) fin(success bool) {
 	}
 	r.mutex.Unlock()
 
+	diagRecordReadFin(success && ret == nil, ret)
 	r.eventBox.Set(EvtReadFin, ret)
 }
 
